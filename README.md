@@ -35,7 +35,7 @@ PowerShell + WPF desktop chat UI for Ollama &amp; llama.cpp — dual theme, RTL,
 
 | الوضع الداكن | الوضع الفاتح |
 |:---:|:---:|
-| ![Dark](docs/screenshots/dark-mode.png) | ![Light](docs/screenshots/light-mode.png) |
+| ![Dark](Screenshot%202026-12-11%20203452%20dark.png) | ![Light](Screenshot%202026-12-11%20204031%20light.png) |
 
 ## 🚀 التثبيت السريع
 
