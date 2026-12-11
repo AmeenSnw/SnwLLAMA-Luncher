@@ -1,12 +1,12 @@
-﻿Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Data
 
 # ==================== App Paths ====================
-$script:AppVersion         = "0.142"
-$script:AppDataDir         = Join-Path $env:APPDATA "SnwOllamaChat"
+$script:AppVersion         = "0.220"
+$script:AppDataDir         = Join-Path $env:APPDATA "SnwLlamaLuncher"
 $script:SettingsFile       = Join-Path $script:AppDataDir "settings.json"
 $script:ConvosDir          = Join-Path $script:AppDataDir "conversations"
 if (-not (Test-Path $script:AppDataDir)) { New-Item -ItemType Directory -Path $script:AppDataDir -Force | Out-Null }
@@ -43,7 +43,10 @@ $script:ServerType             = "Ollama"
 $script:OllamaPath             = ""
 $script:LlamaCppPath           = ""
 $script:LlamaCppModelPath      = ""
+$script:LlamaCppModelsDir      = ""
+$script:LlamaCppScanSubfolders = $false
 $script:LlamaCppArgs           = ""
+$script:GgufModelMap           = @{}
 $script:OllamaHost             = "127.0.0.1"
 $script:OllamaPort             = 11434
 $script:OllamaChatUrl          = "http://$($script:OllamaHost):$($script:OllamaPort)/api/chat"
@@ -75,6 +78,8 @@ $script:AttachedFiles          = New-Object System.Collections.ArrayList
 $script:AllBubbles             = New-Object System.Collections.ArrayList
 $script:AvailableModels        = New-Object System.Collections.ArrayList
 $script:IsBusy                 = $false
+$script:SessionDirty           = $false
+$script:RecentSessions         = New-Object System.Collections.ArrayList
 $script:IsRtl                  = $false
 $script:IsDarkMode             = $true
 $script:ClearKeepsContext      = $true
@@ -129,6 +134,8 @@ function Save-AppSettings {
             OllamaPath        = $script:OllamaPath
             LlamaCppPath      = $script:LlamaCppPath
             LlamaCppModelPath = $script:LlamaCppModelPath
+            LlamaCppModelsDir      = $script:LlamaCppModelsDir
+            LlamaCppScanSubfolders = $script:LlamaCppScanSubfolders
             LlamaCppArgs      = $script:LlamaCppArgs
             OllamaHost        = $script:OllamaHost
             OllamaPort        = $script:OllamaPort
@@ -153,6 +160,7 @@ function Save-AppSettings {
             CodeFontFamily    = $script:CodeFontFamily
             ChatFontSize      = $script:ChatFontSize
             CodeFontSize      = $script:CodeFontSize
+            RecentSessions    = @($script:RecentSessions)
         }
         $json = ($cfg | ConvertTo-Json -Depth 6)
         $tempPath = "$($script:SettingsFile).tmp"
@@ -174,6 +182,8 @@ function Load-AppSettings {
         if ($null -ne $cfg.OllamaPath) { $script:OllamaPath = $cfg.OllamaPath }
         if ($null -ne $cfg.LlamaCppPath) { $script:LlamaCppPath = $cfg.LlamaCppPath }
         if ($null -ne $cfg.LlamaCppModelPath) { $script:LlamaCppModelPath = $cfg.LlamaCppModelPath }
+        if ($null -ne $cfg.LlamaCppModelsDir) { $script:LlamaCppModelsDir = $cfg.LlamaCppModelsDir }
+        if ($null -ne $cfg.LlamaCppScanSubfolders) { $script:LlamaCppScanSubfolders = [bool]$cfg.LlamaCppScanSubfolders }
         if ($null -ne $cfg.LlamaCppArgs) { $script:LlamaCppArgs = $cfg.LlamaCppArgs }
         if ($cfg.OllamaHost) { $script:OllamaHost = $cfg.OllamaHost }
         if ($cfg.OllamaPort) { $script:OllamaPort = $cfg.OllamaPort }
@@ -198,6 +208,12 @@ function Load-AppSettings {
         if ($null -ne $cfg.ShowCodePreview) { $script:ShowCodePreview = [bool]$cfg.ShowCodePreview }
         if ($null -ne $cfg.ClearKeepsContext) { $script:ClearKeepsContext = [bool]$cfg.ClearKeepsContext }
         if ($null -ne $cfg.SendWithCtrlEnter) { $script:SendWithCtrlEnter = [bool]$cfg.SendWithCtrlEnter }
+        if ($cfg.RecentSessions) {
+            $script:RecentSessions.Clear()
+            foreach ($rs in $cfg.RecentSessions) {
+                if (-not [string]::IsNullOrWhiteSpace($rs) -and (Test-Path $rs)) { [void]$script:RecentSessions.Add($rs) }
+            }
+        }
         Update-ServerUrls
         return $true
     } catch {
@@ -240,7 +256,7 @@ Load-AppSettings | Out-Null
 [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Name="MainWindow" Title="SnwOllamaChat" Height="600" Width="800"
+        x:Name="MainWindow" Title="SnwLLAMA Luncher" Height="600" Width="800"
         FlowDirection="LeftToRight" WindowStartupLocation="CenterScreen"
         Background="#F7F8FA" FontFamily="Segoe UI">
     <Grid>
@@ -255,21 +271,21 @@ Load-AppSettings | Out-Null
                     <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="BrandTitleText" Grid.Column="0" Text="SnwOllama" FontSize="16" FontWeight="SemiBold"
-                           Foreground="#111827" VerticalAlignment="Center" Margin="0,0,20,0"/>
+                <TextBlock x:Name="BrandTitleText" Grid.Column="0"
+                           Foreground="#111827" VerticalAlignment="Center" Margin="0,0,20,0"><Run Text="SnwLLAMA" FontSize="17" FontWeight="Bold"/><Run Text=" Luncher" FontSize="11" FontWeight="Normal"/></TextBlock>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="MenuFileBtn" Content="File" Height="32" Padding="12,0" Margin="0,0,4,0"
                             Background="Transparent" BorderThickness="0" Foreground="#4B5563" FontSize="13" FontWeight="Medium" Cursor="Hand"/>
-                    <Button x:Name="MenuOllamaBtn" Content="Ollama" Height="32" Padding="12,0" Margin="0,0,4,0"
+                    <Button x:Name="MenuOllamaBtn" Content="Server" Height="32" Padding="12,0" Margin="0,0,4,0"
                             Background="Transparent" BorderThickness="0" Foreground="#4B5563" FontSize="13" FontWeight="Medium" Cursor="Hand"/>
                     <Button x:Name="MenuSettingsBtn" Content="Settings" Height="32" Padding="12,0" Margin="0,0,4,0"
                             Background="Transparent" BorderThickness="0" Foreground="#4B5563" FontSize="13" FontWeight="Medium" Cursor="Hand"/>
-                    <Button x:Name="MenuClearBtn" Content="Clear" Height="32" Padding="12,0"
+                    <Button x:Name="MenuClearBtn" Content="Clear" Height="32" Padding="12,0" Margin="0,0,4,0"
+                            Background="Transparent" BorderThickness="0" Foreground="#4B5563" FontSize="13" FontWeight="Medium" Cursor="Hand"/>
+                    <Button x:Name="MenuHelpBtn" Content="Help" Height="32" Padding="12,0"
                             Background="Transparent" BorderThickness="0" Foreground="#4B5563" FontSize="13" FontWeight="Medium" Cursor="Hand"/>
                 </StackPanel>
-                <TextBlock Grid.Column="2" x:Name="HeaderModelLabel" Text="llama3.2:1b"
-                           FontSize="12" FontWeight="Medium" Foreground="#4B5563" VerticalAlignment="Center"
-                           HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="2" x:Name="HeaderModelLabel" Text="llama3.2:1b" Visibility="Collapsed"/>
                 <Button x:Name="HeaderThemeBtn" Grid.Column="3" Content="Dark" Height="32" Padding="10,0"
                         Background="Transparent" BorderThickness="1" BorderBrush="#E5E7EB" FontSize="12" FontWeight="SemiBold"
                         Foreground="#4B5563" VerticalAlignment="Center" Margin="0,0,6,0" Cursor="Hand" ToolTip="Toggle Light / Dark theme"/>
@@ -286,6 +302,7 @@ Load-AppSettings | Out-Null
                     <Button x:Name="NewChatButton" Content="New Chat (Reset Context)" Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
                     <Button x:Name="OpenChatButton" Content="Open Conversation..." Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
                     <Button x:Name="SaveChatButton" Content="Save Conversation..." Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+                    <StackPanel x:Name="RecentSessionsPanel" Visibility="Collapsed"/>
                     <Separator Margin="4"/>
                     <Button x:Name="ExportButton" Content="Export Chat (txt)..." Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
                     <Button x:Name="SaveLogButton" Content="Save Session Log..." Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
@@ -299,9 +316,21 @@ Load-AppSettings | Out-Null
             <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,4,0,0">
                 <Border.Effect><DropShadowEffect BlurRadius="16" Opacity="0.14" ShadowDepth="2"/></Border.Effect>
                 <StackPanel Width="220">
-                    <Button x:Name="StartOllamaButton" Content="Start Ollama Server" Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+                    <Button x:Name="StartOllamaButton" Content="Start Server" Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+                    <Button x:Name="StopServerButton" Content="Stop Server" Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
                     <Button x:Name="RefreshButton" Content="Diagnostics..." Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
                     <Button x:Name="ModelsMenuButton" Content="Manage Models..." Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <Popup x:Name="HelpPopup" PlacementTarget="{Binding ElementName=MenuHelpBtn}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+            <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,4,0,0">
+                <Border.Effect><DropShadowEffect BlurRadius="16" Opacity="0.14" ShadowDepth="2"/></Border.Effect>
+                <StackPanel Width="220">
+                    <Button x:Name="HelpGuideButton" Content="Quick Guide &amp; Shortcuts" Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+                    <Separator Margin="4"/>
+                    <Button x:Name="AboutButton" Content="About SnwLLAMA Luncher..." Height="32" HorizontalContentAlignment="Left" Padding="10,0" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
                 </StackPanel>
             </Border>
         </Popup>
@@ -369,9 +398,12 @@ Load-AppSettings | Out-Null
                     <Button x:Name="SendButton" Grid.Column="2" Content="Send" Width="74" Height="44" Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold" Background="#2563EB" Foreground="White" BorderThickness="0" Cursor="Hand" VerticalAlignment="Bottom" ToolTip="Send message"/>
                 </Grid>
                 <Grid Margin="0,6,0,0">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" x:Name="InputHintText" Text="Enter to send - Shift+Enter for new line (Drag &amp; drop files supported)" FontSize="11" Foreground="#6B7280" VerticalAlignment="Center"/>
-                    <Button x:Name="StopButton" Grid.Column="1" Content="Stop" Height="26" Padding="14,0" FontSize="12" FontWeight="SemiBold" Background="#DC2626" Foreground="White" BorderThickness="0" Cursor="Hand" IsEnabled="False" Visibility="Collapsed"/>
+                    <ComboBox Grid.Column="1" x:Name="HeaderModelCombo" Height="26" MinWidth="160" MaxWidth="260" Margin="8,0,8,0"
+                              FontSize="11.5" FontWeight="Medium" VerticalAlignment="Center"
+                              IsEditable="False" ToolTip="Switch active model"/>
+                    <Button x:Name="StopButton" Grid.Column="2" Content="Stop" Height="26" Padding="14,0" FontSize="12" FontWeight="SemiBold" Background="#DC2626" Foreground="White" BorderThickness="0" Cursor="Hand" IsEnabled="False" Visibility="Collapsed"/>
                 </Grid>
             </StackPanel>
         </Border>
@@ -421,6 +453,7 @@ $script:StatusLabel         = $script:Window.FindName("StatusLabel")
 $script:StatusDot           = $script:Window.FindName("StatusDot")
 $script:StatsLabel          = $script:Window.FindName("StatsLabel")
 $script:StartOllamaBtn      = $script:Window.FindName("StartOllamaButton")
+$script:StopServerBtn       = $script:Window.FindName("StopServerButton")
 $script:RefreshButton       = $script:Window.FindName("RefreshButton")
 $script:ModelsMenuButton    = $script:Window.FindName("ModelsMenuButton")
 $script:SettingsButton      = $script:Window.FindName("SettingsButton")
@@ -432,6 +465,7 @@ $script:SaveLogButton       = $script:Window.FindName("SaveLogButton")
 $script:NewChatButton       = $script:Window.FindName("NewChatButton")
 $script:OpenChatButton      = $script:Window.FindName("OpenChatButton")
 $script:SaveChatButton      = $script:Window.FindName("SaveChatButton")
+$script:RecentSessionsPanel = $script:Window.FindName("RecentSessionsPanel")
 $script:ExitButton          = $script:Window.FindName("ExitButton")
 $script:OpenPreviewButton   = $script:Window.FindName("OpenPreviewButton")
 $script:SavePreviewButton   = $script:Window.FindName("SavePreviewButton")
@@ -439,12 +473,17 @@ $script:SaveAllButton       = $script:Window.FindName("SaveAllButton")
 $script:HeaderBar           = $script:Window.FindName("HeaderBar")
 $script:BrandTitleText      = $script:Window.FindName("BrandTitleText")
 $script:HeaderModelLabel    = $script:Window.FindName("HeaderModelLabel")
+$script:HeaderModelCombo    = $script:Window.FindName("HeaderModelCombo")
 $script:HeaderThemeBtn      = $script:Window.FindName("HeaderThemeBtn")
 $script:HeaderDirBtn        = $script:Window.FindName("HeaderDirBtn")
 $script:MenuFileBtn         = $script:Window.FindName("MenuFileBtn")
 $script:MenuOllamaBtn       = $script:Window.FindName("MenuOllamaBtn")
 $script:MenuSettingsBtn     = $script:Window.FindName("MenuSettingsBtn")
 $script:MenuClearBtn        = $script:Window.FindName("MenuClearBtn")
+$script:MenuHelpBtn         = $script:Window.FindName("MenuHelpBtn")
+$script:HelpPopup           = $script:Window.FindName("HelpPopup")
+$script:HelpGuideButton     = $script:Window.FindName("HelpGuideButton")
+$script:AboutButton         = $script:Window.FindName("AboutButton")
 $script:FilePopup           = $script:Window.FindName("FilePopup")
 $script:OllamaPopup         = $script:Window.FindName("OllamaPopup")
 $script:SettingsPopup       = $script:Window.FindName("SettingsPopup")
@@ -485,7 +524,10 @@ function Set-StatusUi {
         default    { Get-Brush2 "TextSubtle" }
     }
     if ($null -ne $script:StatusDot) { $script:StatusDot.Fill = $color }
-    if ($null -ne $script:StatusLabel) { $script:StatusLabel.Text = $Text }
+    if ($null -ne $script:StatusLabel) {
+        $modelPart = if (-not [string]::IsNullOrWhiteSpace($script:ModelName)) { "  |  Model: $($script:ModelName)" } else { "" }
+        $script:StatusLabel.Text = "$Text$modelPart"
+    }
     if ($null -ne $script:HeaderModelLabel) { $script:HeaderModelLabel.Text = $script:ModelName }
 }
 
@@ -496,14 +538,37 @@ function Get-ActiveServerLabel {
 
 function Update-OllamaStatus {
     $srvName = Get-ActiveServerLabel
+    if ($script:ModelsMenuButton) {
+        $script:ModelsMenuButton.Visibility = if ($script:ServerType -eq "LlamaCpp") { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+    }
     if (Test-OllamaPort) {
         Set-StatusUi "running" "$srvName is running at $($script:OllamaHost):$($script:OllamaPort)"
         if ($script:StartOllamaBtn) { $script:StartOllamaBtn.IsEnabled = $false }
+        if ($script:StopServerBtn) { $script:StopServerBtn.IsEnabled = $true }
         return $true
     } else {
         Set-StatusUi "stopped" "$srvName is stopped"
         if ($script:StartOllamaBtn) { $script:StartOllamaBtn.IsEnabled = $true }
+        if ($script:StopServerBtn) { $script:StopServerBtn.IsEnabled = $false }
         return $false
+    }
+}
+
+function Sync-HeaderModelCombo {
+    if ($null -eq $script:HeaderModelCombo) { return }
+    $script:IsSyncingHeaderModel = $true
+    try {
+        Refresh-ModelsList | Out-Null
+        $script:HeaderModelCombo.Items.Clear()
+        foreach ($m in $script:AvailableModels) { [void]$script:HeaderModelCombo.Items.Add($m) }
+        if (-not [string]::IsNullOrWhiteSpace($script:ModelName)) {
+            if (-not $script:AvailableModels.Contains($script:ModelName)) {
+                [void]$script:HeaderModelCombo.Items.Add($script:ModelName)
+            }
+            $script:HeaderModelCombo.SelectedItem = $script:ModelName
+        }
+    } finally {
+        $script:IsSyncingHeaderModel = $false
     }
 }
 
@@ -850,7 +915,12 @@ function New-MessageBubble {
     $headerRow = New-Object System.Windows.Controls.StackPanel
     $headerRow.Orientation = "Horizontal"; $headerRow.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
     $lbl = New-Object System.Windows.Controls.TextBlock
-    $lbl.Text = $Sender; $lbl.FontFamily = $script:UiFontFamily; $lbl.FontWeight = "SemiBold"; $lbl.FontSize = 12
+    $senderDisplay = $Sender
+    if ($Sender -eq "Assistant") {
+        $bubbleModel = if ($Entry -and $Entry.model) { $Entry.model } else { $script:ModelName }
+        if (-not [string]::IsNullOrWhiteSpace($bubbleModel)) { $senderDisplay = "Assistant ($bubbleModel)" }
+    }
+    $lbl.Text = $senderDisplay; $lbl.FontFamily = $script:UiFontFamily; $lbl.FontWeight = "SemiBold"; $lbl.FontSize = 12
     $lbl.Foreground = Get-Brush2 "TextMuted"; $lbl.VerticalAlignment = "Center"
     [void]$headerRow.Children.Add($lbl)
     $bodyPanel = New-Object System.Windows.Controls.StackPanel
@@ -968,6 +1038,20 @@ function New-MessageBubble {
         try { if ($s.Tag -and $s.Tag.ActionPanel) { $s.Tag.ActionPanel.Opacity = 0 } } catch {}
     })
     [void]$outerStack.Children.Add($headerRow); [void]$outerStack.Children.Add($bodyPanel)
+    if ($Sender -eq "Assistant") {
+        $timeLbl = New-Object System.Windows.Controls.TextBlock
+        $timeLbl.FontFamily = $script:UiFontFamily
+        $timeLbl.FontSize = 10.5
+        $timeLbl.Foreground = Get-Brush2 "TextMuted"
+        $timeLbl.Margin = New-Object System.Windows.Thickness(0, 6, 0, 0)
+        if ($Entry -and $Entry.elapsed) {
+            $timeLbl.Text = "Response time: $($Entry.elapsed)"
+        } elseif ($Entry) {
+            $timeLbl.Text = "Generating... 0.0s"
+            $script:ActiveAssistantTimerLabel = $timeLbl
+        }
+        [void]$outerStack.Children.Add($timeLbl)
+    }
     $border.Child = $outerStack
     [void]$script:ChatPanel.Children.Add($border)
     if ($Role -eq "assistant" -and -not [string]::IsNullOrEmpty($Text)) {
@@ -1048,10 +1132,11 @@ function Apply-ThemeVisuals {
     $script:Window.Background = $bgWindow
     if ($script:HeaderBar) { $script:HeaderBar.Background = $headerBg; $script:HeaderBar.BorderBrush = $border }
     if ($script:BrandTitleText) { $script:BrandTitleText.Foreground = $fgInput }
-    foreach ($hb in @($script:MenuFileBtn, $script:MenuOllamaBtn, $script:MenuSettingsBtn, $script:MenuClearBtn)) {
+    foreach ($hb in @($script:MenuFileBtn, $script:MenuOllamaBtn, $script:MenuSettingsBtn, $script:MenuClearBtn, $script:MenuHelpBtn)) {
         if ($hb) { $hb.Foreground = $mutedFg; $hb.Background = [System.Windows.Media.Brushes]::Transparent }
     }
     if ($script:HeaderModelLabel) { $script:HeaderModelLabel.Foreground = $mutedFg }
+if ($script:Window) { Apply-DarkControlStyles -TargetWin $script:Window }
     if ($script:HeaderThemeBtn) {
         $script:HeaderThemeBtn.Content = if ($script:IsDarkMode) { "Light" } else { "Dark" }
         $script:HeaderThemeBtn.Foreground = $mutedFg
@@ -1085,7 +1170,7 @@ function Apply-ThemeVisuals {
     if ($script:StatsLabel) { $script:StatsLabel.Foreground = $subtleFg }
     if ($script:StatusLabel) { $script:StatusLabel.Foreground = $mutedFg }
 
-    foreach ($p in @($script:FilePopup, $script:OllamaPopup, $script:SettingsPopup)) {
+    foreach ($p in @($script:FilePopup, $script:OllamaPopup, $script:SettingsPopup, $script:HelpPopup)) {
         try {
             $popupBorder = $p.Child
             if ($popupBorder) {
@@ -1131,9 +1216,76 @@ function Toggle-CodePreview {
 }
 
 # ==================== Secondary Dialog Theme Helper ====================
+function Apply-DarkControlStyles {
+    param([System.Windows.Window]$TargetWin)
+    if ($null -eq $TargetWin) { return }
+    if ($script:IsDarkMode) {
+        $tabStyleXaml = @"
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="TabItem">
+    <Setter Property="Foreground" Value="#E5E7EB"/>
+    <Setter Property="Background" Value="#161920"/>
+    <Setter Property="BorderBrush" Value="#2D323C"/>
+    <Setter Property="Padding" Value="12,6"/>
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="TabItem">
+                <Border Name="TabBd" Background="#161920" BorderBrush="#2D323C" BorderThickness="1,1,1,0" CornerRadius="4,4,0,0" Padding="12,6" Margin="0,0,2,0">
+                    <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="TabBd" Property="Background" Value="#252A34"/>
+                    </Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter TargetName="TabBd" Property="Background" Value="#1F242C"/>
+                        <Setter Property="Foreground" Value="#FFFFFF"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+"@
+        $comboItemStyleXaml = @"
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ComboBoxItem">
+    <Setter Property="Foreground" Value="#F3F4F6"/>
+    <Setter Property="Background" Value="#1F242C"/>
+    <Setter Property="Padding" Value="8,5"/>
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="ComboBoxItem">
+                <Border Name="ItemBd" Background="#1F242C" Padding="8,5">
+                    <ContentPresenter/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsHighlighted" Value="True">
+                        <Setter TargetName="ItemBd" Property="Background" Value="#2D3340"/>
+                    </Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter TargetName="ItemBd" Property="Background" Value="#2563EB"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+"@
+        try {
+            $TargetWin.Resources[[System.Windows.Controls.TabItem]] = [Windows.Markup.XamlReader]::Parse($tabStyleXaml)
+            $TargetWin.Resources[[System.Windows.Controls.ComboBoxItem]] = [Windows.Markup.XamlReader]::Parse($comboItemStyleXaml)
+        } catch {}
+    } else {
+        try {
+            $TargetWin.Resources.Remove([System.Windows.Controls.TabItem])
+            $TargetWin.Resources.Remove([System.Windows.Controls.ComboBoxItem])
+        } catch {}
+    }
+}
+
 function Apply-DialogTheme {
     param([System.Windows.Window]$Win)
     if ($null -eq $Win) { return }
+    Apply-DarkControlStyles -TargetWin $Win
     $Win.Background = Get-Brush2 "BgSecondary"
     $Win.Foreground = Get-Brush2 "Text"
     $Win.FontFamily = $script:UiFontFamily
@@ -1373,7 +1525,30 @@ function Save-SessionLog {
 # ==================== Ollama Control ====================
 function Start-OllamaServer {
     if ($script:IsBusy) { return }
-    if (Test-OllamaPort) { Update-OllamaStatus | Out-Null; return }
+    if (Test-OllamaPort) { if ($script:HeaderModelCombo) {
+    $script:HeaderModelCombo.Add_SelectionChanged({
+        param($s, $e)
+        if ($script:IsSyncingHeaderModel) { return }
+        $sel = $s.SelectedItem
+        if ([string]::IsNullOrWhiteSpace($sel)) { return }
+        if ($sel -eq $script:ModelName) { return }
+        $script:ModelName = "$sel"
+        if ($script:HeaderModelLabel) { $script:HeaderModelLabel.Text = $script:ModelName }
+        if ($script:ServerType -eq "LlamaCpp" -and $script:GgufModelMap.ContainsKey($script:ModelName)) {
+            $script:LlamaCppModelPath = $script:GgufModelMap[$script:ModelName]
+            Save-AppSettings
+            if ($script:OllamaProcess -and -not $script:OllamaProcess.HasExited) {
+                Stop-OllamaServer
+                Start-OllamaServer
+            }
+        } else {
+            Save-AppSettings
+        }
+    })
+}
+Sync-HeaderModelCombo
+Update-RecentSessionsMenu
+Update-OllamaStatus | Out-Null; return }
     $srvName = Get-ActiveServerLabel
     $exePath = ""
     $argList = ""
@@ -1446,6 +1621,51 @@ function Start-OllamaServer {
     $script:StartTimer.Start()
 }
 
+function Stop-OllamaServer {
+    if ($script:OllamaProcess -and -not $script:OllamaProcess.HasExited) {
+        try { Stop-Process -Id $script:OllamaProcess.Id -Force -ErrorAction SilentlyContinue } catch {}
+        $script:OllamaProcess = $null
+    }
+    if ($script:ServerType -eq "LlamaCpp") {
+        $procNames = @("llama-server")
+        if (-not [string]::IsNullOrWhiteSpace($script:LlamaCppPath)) {
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($script:LlamaCppPath)
+            if (-not [string]::IsNullOrWhiteSpace($base) -and $procNames -notcontains $base) { $procNames += $base }
+        }
+        foreach ($pn in $procNames) {
+            Get-Process -Name $pn -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        Get-Process -Name "ollama" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 300
+    Update-OllamaStatus | Out-Null
+}
+    if ($script:HeaderModelCombo) {
+    $script:HeaderModelCombo.Add_SelectionChanged({
+        param($s, $e)
+        if ($script:IsSyncingHeaderModel) { return }
+        $sel = $s.SelectedItem
+        if ([string]::IsNullOrWhiteSpace($sel)) { return }
+        if ($sel -eq $script:ModelName) { return }
+        $script:ModelName = "$sel"
+        if ($script:HeaderModelLabel) { $script:HeaderModelLabel.Text = $script:ModelName }
+        if ($script:ServerType -eq "LlamaCpp" -and $script:GgufModelMap.ContainsKey($script:ModelName)) {
+            $script:LlamaCppModelPath = $script:GgufModelMap[$script:ModelName]
+            Save-AppSettings
+            if ($script:OllamaProcess -and -not $script:OllamaProcess.HasExited) {
+                Stop-OllamaServer
+                Start-OllamaServer
+            }
+        } else {
+            Save-AppSettings
+        }
+    })
+}
+Sync-HeaderModelCombo
+Update-RecentSessionsMenu
+Update-OllamaStatus | Out-Null
+
 function Stop-Generation {
     if (-not $script:IsBusy) { return }
     if ($script:StreamTimer) { try { $script:StreamTimer.Stop() } catch {} }
@@ -1477,18 +1697,56 @@ function Stop-Generation {
     if ($script:InputBox) { $script:InputBox.Focus() | Out-Null }
 }
 
+function Get-GgufModelsInFolder {
+    $script:GgufModelMap = @{}
+    $list = New-Object System.Collections.ArrayList
+    if ([string]::IsNullOrWhiteSpace($script:LlamaCppModelsDir) -or -not (Test-Path $script:LlamaCppModelsDir)) {
+        return $list
+    }
+    try {
+        $baseDir = (Resolve-Path $script:LlamaCppModelsDir).Path.TrimEnd('\','/')
+        $files = if ($script:LlamaCppScanSubfolders) {
+            Get-ChildItem -Path $baseDir -Filter "*.gguf" -Recurse -File -ErrorAction SilentlyContinue
+        } else {
+            Get-ChildItem -Path $baseDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue
+        }
+        foreach ($f in $files) {
+            $baseName = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+            $sizeStr = if ($f.Length -ge 1GB) { "{0:N2} GB" -f ($f.Length / 1GB) } else { "{0:N0} MB" -f ($f.Length / 1MB) }
+            $displayName = "$baseName ($sizeStr)"
+            if ($script:GgufModelMap.ContainsKey($displayName)) {
+                $displayName = "$baseName ($sizeStr) [$($f.Directory.Name)]"
+            }
+            $script:GgufModelMap[$displayName] = $f.FullName
+            [void]$list.Add($displayName)
+        }
+    } catch {}
+    return $list
+}
+
 function Refresh-ModelsList {
     try {
-        if (-not (Test-OllamaPort)) { return $false }
-        $r = Invoke-RestMethod -Uri $script:OllamaTagsUrl -Method Get -TimeoutSec 3
         $script:AvailableModels.Clear()
         if ($script:ServerType -eq "LlamaCpp") {
-            if ($r.data) { foreach ($m in $r.data) { [void]$script:AvailableModels.Add($m.id) } }
-            elseif ($r.models) { foreach ($m in $r.models) { [void]$script:AvailableModels.Add($m.name) } }
+            $ggufs = Get-GgufModelsInFolder
+            foreach ($g in $ggufs) { [void]$script:AvailableModels.Add($g) }
+            if (Test-OllamaPort) {
+                try {
+                    $r = Invoke-RestMethod -Uri $script:OllamaTagsUrl -Method Get -TimeoutSec 3
+                    if ($r.data) {
+                        foreach ($m in $r.data) {
+                            if (-not $script:AvailableModels.Contains($m.id)) { [void]$script:AvailableModels.Add($m.id) }
+                        }
+                    }
+                } catch {}
+            }
+            return ($script:AvailableModels.Count -gt 0 -or (Test-OllamaPort))
         } else {
+            if (-not (Test-OllamaPort)) { return $false }
+            $r = Invoke-RestMethod -Uri $script:OllamaTagsUrl -Method Get -TimeoutSec 3
             foreach ($m in $r.models) { [void]$script:AvailableModels.Add($m.name) }
+            return $true
         }
-        return $true
     } catch { return $false }
 }
 
@@ -1651,6 +1909,52 @@ function Attach-File {
 function Clear-Attachment { $script:AttachedFiles.Clear(); Update-AttachmentIndicator }
 
 # ==================== Save/Load & Context-Aware Clear ====================
+function Add-RecentSession {
+    param([string]$FilePath)
+    if ([string]::IsNullOrWhiteSpace($FilePath)) { return }
+    $existing = $script:RecentSessions | Where-Object { $_ -eq $FilePath }
+    if ($existing) { $script:RecentSessions.Remove($existing) }
+    $script:RecentSessions.Insert(0, $FilePath)
+    while ($script:RecentSessions.Count -gt 8) { $script:RecentSessions.RemoveAt($script:RecentSessions.Count - 1) }
+    Save-AppSettings
+    Update-RecentSessionsMenu
+}
+
+function Update-RecentSessionsMenu {
+    if ($null -eq $script:RecentSessionsPanel) { return }
+    $script:RecentSessionsPanel.Children.Clear()
+    $valid = @($script:RecentSessions | Where-Object { Test-Path $_ })
+    if ($valid.Count -eq 0) {
+        $script:RecentSessionsPanel.Visibility = [System.Windows.Visibility]::Collapsed
+        return
+    }
+    $script:RecentSessionsPanel.Visibility = [System.Windows.Visibility]::Visible
+    $sep = New-Object System.Windows.Controls.Separator
+    $sep.Margin = New-Object System.Windows.Thickness(4)
+    [void]$script:RecentSessionsPanel.Children.Add($sep)
+    $hdr = New-Object System.Windows.Controls.TextBlock
+    $hdr.Text = "Recent Sessions:"; $hdr.FontSize = 11; $hdr.FontWeight = "SemiBold"
+    $hdr.Foreground = Get-Brush2 "TextMuted"
+    $hdr.Margin = New-Object System.Windows.Thickness(10, 2, 10, 2)
+    [void]$script:RecentSessionsPanel.Children.Add($hdr)
+    foreach ($p in $valid) {
+        $b = New-Object System.Windows.Controls.Button
+        $b.Content = [System.IO.Path]::GetFileName($p)
+        $b.ToolTip = $p; $b.Height = 28
+        $b.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Left
+        $b.Padding = New-Object System.Windows.Thickness(14, 0, 10, 0)
+        $b.Background = [System.Windows.Media.Brushes]::Transparent
+        $b.BorderThickness = New-Object System.Windows.Thickness(0)
+        $b.Foreground = Get-Brush2 "Text"; $b.Cursor = "Hand"; $b.Tag = $p
+        $b.Add_Click({
+            param($s, $e)
+            $script:FilePopup.IsOpen = $false
+            Load-ChatConversation -FilePath $s.Tag
+        })
+        [void]$script:RecentSessionsPanel.Children.Add($b)
+    }
+}
+
 function Save-ChatConversation {
     if ($script:ChatHistory.Count -eq 0) { [System.Windows.MessageBox]::Show("Nothing to save.", "Info") | Out-Null; return }
     $dlg = New-Object Microsoft.Win32.SaveFileDialog
@@ -1661,18 +1965,26 @@ function Save-ChatConversation {
         try {
             $data = [ordered]@{ Version=$script:AppVersion; SavedAt=(Get-Date -Format 'o'); Model=$script:ModelName; SystemPrompt=$script:SystemPrompt; Messages=$script:ChatHistory }
             ($data | ConvertTo-Json -Depth 12) | Out-File -FilePath $dlg.FileName -Encoding UTF8
+            $script:SessionDirty = $false
+            Add-RecentSession -FilePath $dlg.FileName
             Show-OpenFileDialog -Message "Saved to:`n$($dlg.FileName)" -FilePath $dlg.FileName
         } catch { [System.Windows.MessageBox]::Show("Failed: $($_.Exception.Message)", "Error") | Out-Null }
     }
 }
 
 function Load-ChatConversation {
-    $dlg = New-Object Microsoft.Win32.OpenFileDialog
-    $dlg.Filter = "Chat Session (*.json)|*.json|All Files (*.*)|*.*"
-    $dlg.InitialDirectory = $script:ConvosDir
-    if (-not $dlg.ShowDialog()) { return }
+    param([string]$FilePath = "")
+    $targetPath = $FilePath
+    if ([string]::IsNullOrWhiteSpace($targetPath)) {
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Filter = "Chat Session (*.json)|*.json|All Files (*.*)|*.*"
+        $dlg.InitialDirectory = $script:ConvosDir
+        if (-not $dlg.ShowDialog()) { return }
+        $targetPath = $dlg.FileName
+    }
+    if (-not (Test-Path $targetPath)) { [System.Windows.MessageBox]::Show("File not found.", "Error") | Out-Null; return }
     try {
-        $raw = Read-FileSafely -FilePath $dlg.FileName
+        $raw = Read-FileSafely -FilePath $targetPath
         $data = $raw | ConvertFrom-Json
         $script:ChatHistory.Clear()
         $script:VisibleMessages.Clear()
@@ -1681,9 +1993,13 @@ function Load-ChatConversation {
             if ($m.PSObject.Properties.Match('display').Count) { $entry.display = $m.display }
             if ($m.PSObject.Properties.Match('images').Count -and $m.images) { $entry.images = @($m.images) }
             if ($m.PSObject.Properties.Match('stopped').Count -and $m.stopped) { $entry.stopped = $true }
+            if ($m.PSObject.Properties.Match('model').Count -and $m.model) { $entry.model = $m.model }
+            if ($m.PSObject.Properties.Match('elapsed').Count -and $m.elapsed) { $entry.elapsed = $m.elapsed }
             [void]$script:ChatHistory.Add($entry)
             [void]$script:VisibleMessages.Add($entry)
         }
+        $script:SessionDirty = $false
+        Add-RecentSession -FilePath $targetPath
         Rebuild-ChatUI
     } catch { [System.Windows.MessageBox]::Show("Failed: $($_.Exception.Message)", "Error") | Out-Null }
 }
@@ -1740,7 +2056,7 @@ function Export-Chat {
     if ($script:ChatHistory.Count -eq 0) { [System.Windows.MessageBox]::Show("No conversation.", "Info") | Out-Null; return }
     $dlg = New-Object Microsoft.Win32.SaveFileDialog
     $dlg.Filter = "Text Files (*.txt)|*.txt"
-    $dlg.FileName = "SnwOllamaChat_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
+    $dlg.FileName = "SnwLlamaLuncher_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
     if ($dlg.ShowDialog()) {
         $lines = foreach ($m in $script:ChatHistory) {
             $who = if ($m.role -eq "user") { "You" } elseif ($m.role -eq "assistant") { "Assistant" } else { $m.role }
@@ -1757,17 +2073,15 @@ function Show-SettingsWindow {
     [xml]$sxaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Ollama Configuration" Height="720" Width="600"
+        Title="Server Configuration" Height="740" Width="600"
         WindowStartupLocation="CenterOwner" Background="#FAFAFA" FlowDirection="LeftToRight" FontFamily="Segoe UI">
     <Grid Margin="12">
         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <TabControl Grid.Row="0" Background="White" BorderBrush="#E5E7EB">
-            <TabItem Header="General">
+            <TabItem Header="Server &amp; Model">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <Grid Margin="15">
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Margin="0,0,0,15">
@@ -1791,6 +2105,13 @@ function Show-SettingsWindow {
                                     <TextBox x:Name="LlamaCppPathInput" Grid.Column="0" Height="28" Padding="4" FontSize="12" BorderBrush="#E5E7EB"/>
                                     <Button x:Name="BrowseLlamaCppBtn" Grid.Column="1" Content="Browse..." Width="76" Height="28" Margin="6,0,0,0"/>
                                 </Grid>
+                                <TextBlock Text="GGUF Models Folder:" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBox x:Name="LlamaCppModelsDirInput" Grid.Column="0" Height="28" Padding="4" FontSize="12" BorderBrush="#E5E7EB"/>
+                                    <Button x:Name="BrowseLlamaCppDirBtn" Grid.Column="1" Content="Browse..." Width="76" Height="28" Margin="6,0,0,0"/>
+                                </Grid>
+                                <CheckBox x:Name="LlamaCppSubfoldersCheck" Content="Include subfolders when scanning GGUF folder" Margin="0,0,0,8" FontSize="12"/>
                                 <TextBlock Text="Model File (.gguf):" FontWeight="SemiBold" Margin="0,0,0,4"/>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1819,21 +2140,31 @@ function Show-SettingsWindow {
                                 <Button x:Name="PullModelBtn" Content="Pull" Width="64" Height="28" Margin="6,0,0,0"/>
                             </StackPanel>
                         </StackPanel>
-                        <StackPanel Grid.Row="3" Margin="0,0,0,15">
+                    </Grid>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="Chat &amp; Behavior">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <Grid Margin="15">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Margin="0,0,0,15">
                             <TextBlock Text="System Prompt:" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                            <TextBox x:Name="PromptInput" Height="90" Padding="6" FontSize="12" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" BorderBrush="#E5E7EB"/>
+                            <TextBox x:Name="PromptInput" Height="110" Padding="6" FontSize="12" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" BorderBrush="#E5E7EB"/>
                         </StackPanel>
-                        <StackPanel Grid.Row="4" Margin="0,0,0,15">
+                        <StackPanel Grid.Row="1" Margin="0,0,0,15">
                             <TextBlock Text="In-Chat Table Display Mode:" FontWeight="SemiBold" Margin="0,0,0,4"/>
                             <ComboBox x:Name="TableModeCombo" Height="28" FontSize="13">
                                 <ComboBoxItem Content="FlowDocument Table (Clean)" Tag="FlowTable"/>
                                 <ComboBoxItem Content="DataGrid (Sortable)" Tag="DataGrid"/>
                             </ComboBox>
                         </StackPanel>
-                        <CheckBox x:Name="KeepContextCheckbox" Grid.Row="5" Content="Keep AI memory (context) when clicking 'Clear'" Margin="0,5,0,5" FontWeight="SemiBold"/>
-                        <CheckBox x:Name="ShowCodeCheckbox" Grid.Row="6" Content="Show Preview pane" Margin="0,5,0,5" FontWeight="SemiBold"/>
-                        <CheckBox x:Name="SendWithCtrlEnterCheckbox" Grid.Row="7" Content="Send with Ctrl+Enter" Margin="0,5,0,5" FontWeight="SemiBold"/>
-                        <TextBlock Grid.Row="8" Text="Settings saved to %APPDATA%\SnwOllamaChat\settings.json" FontSize="11" Foreground="Gray" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                        <CheckBox x:Name="KeepContextCheckbox" Grid.Row="2" Content="Keep AI memory (context) when clicking 'Clear'" Margin="0,5,0,5" FontWeight="SemiBold"/>
+                        <CheckBox x:Name="ShowCodeCheckbox" Grid.Row="3" Content="Show Preview pane" Margin="0,5,0,5" FontWeight="SemiBold"/>
+                        <CheckBox x:Name="SendWithCtrlEnterCheckbox" Grid.Row="4" Content="Send with Ctrl+Enter" Margin="0,5,0,5" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Row="5" Text="Settings saved to %APPDATA%\SnwLlamaLuncher\settings.json" FontSize="11" Foreground="Gray" Margin="0,12,0,0" TextWrapping="Wrap"/>
                     </Grid>
                 </ScrollViewer>
             </TabItem>
@@ -1927,13 +2258,27 @@ function Show-SettingsWindow {
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <StackPanel Grid.Row="0" Margin="0,0,0,12"><TextBlock Text="Temperature:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="TempInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
-                        <StackPanel Grid.Row="1" Margin="0,0,0,12"><TextBlock Text="Top P:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="TopPInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
-                        <StackPanel Grid.Row="2" Margin="0,0,0,12"><TextBlock Text="Top K:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="TopKInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
-                        <StackPanel Grid.Row="3" Margin="0,0,0,12"><TextBlock Text="Repeat Penalty:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="RepPenInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
-                        <StackPanel Grid.Row="4" Margin="0,0,0,12"><TextBlock Text="Seed (-1 = random):" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="SeedInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
-                        <Button Grid.Row="5" x:Name="ResetSamplingBtn" Content="Reset Defaults" Width="130" Height="28" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                        <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                            <TextBlock Text="Sampling Profile:" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="SamplingProfileCombo" Height="28" FontSize="13">
+                                <ComboBoxItem Content="Balanced (Default)" Tag="Balanced"/>
+                                <ComboBoxItem Content="Precise / Scholar (Factual &amp; Coding)" Tag="Precise"/>
+                                <ComboBoxItem Content="Creative / Writer (Imaginative)" Tag="Creative"/>
+                                <ComboBoxItem Content="Pedantic / Analyst (Strict &amp; Thorough)" Tag="Pedantic"/>
+                                <ComboBoxItem Content="Fast / Casual (Concise &amp; Direct)" Tag="Fast"/>
+                                <ComboBoxItem Content="Wild / Unfiltered (High Randomness)" Tag="Wild"/>
+                                <ComboBoxItem Content="Custom (Manual Values)" Tag="Custom"/>
+                            </ComboBox>
+                            <TextBlock x:Name="SamplingProfileDesc" Text="" FontSize="11.5" Foreground="#6B7280" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Margin="0,0,0,12"><TextBlock Text="Temperature:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="TempInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
+                        <StackPanel Grid.Row="2" Margin="0,0,0,12"><TextBlock Text="Top P:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="TopPInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
+                        <StackPanel Grid.Row="3" Margin="0,0,0,12"><TextBlock Text="Top K:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="TopKInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
+                        <StackPanel Grid.Row="4" Margin="0,0,0,12"><TextBlock Text="Repeat Penalty:" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="RepPenInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
+                        <StackPanel Grid.Row="5" Margin="0,0,0,12"><TextBlock Text="Seed (-1 = random):" FontWeight="SemiBold" Margin="0,0,0,4"/><TextBox x:Name="SeedInput" Width="120" Height="28" Padding="4" FontSize="13" HorizontalAlignment="Left" BorderBrush="#E5E7EB"/></StackPanel>
+                        <Button Grid.Row="6" x:Name="ResetSamplingBtn" Content="Reset Defaults" Width="130" Height="28" HorizontalAlignment="Left" Margin="0,10,0,0"/>
                     </Grid>
                 </ScrollViewer>
             </TabItem>
@@ -1962,6 +2307,9 @@ function Show-SettingsWindow {
         BrowseLlamaCppBtn    = $script:SettingsWindow.FindName("BrowseLlamaCppBtn")
         LlamaCppModelBox     = $script:SettingsWindow.FindName("LlamaCppModelInput")
         BrowseLlamaCppModelBtn = $script:SettingsWindow.FindName("BrowseLlamaCppModelBtn")
+        LlamaCppModelsDirBox = $script:SettingsWindow.FindName("LlamaCppModelsDirInput")
+        BrowseLlamaCppDirBtn = $script:SettingsWindow.FindName("BrowseLlamaCppDirBtn")
+        LlamaCppSubfoldersCheck = $script:SettingsWindow.FindName("LlamaCppSubfoldersCheck")
         LlamaCppArgsBox      = $script:SettingsWindow.FindName("LlamaCppArgsInput")
         HostBox              = $script:SettingsWindow.FindName("HostInput")
         PortBox            = $script:SettingsWindow.FindName("PortInput")
@@ -1981,7 +2329,9 @@ function Show-SettingsWindow {
         KeepAliveBox       = $script:SettingsWindow.FindName("KeepAliveInput")
         NumCtxBox          = $script:SettingsWindow.FindName("NumCtxInput")
         NumThreadBox       = $script:SettingsWindow.FindName("NumThreadInput")
-        TempBox            = $script:SettingsWindow.FindName("TempInput")
+        SamplingProfileCombo = $script:SettingsWindow.FindName("SamplingProfileCombo")
+        SamplingProfileDesc  = $script:SettingsWindow.FindName("SamplingProfileDesc")
+        TempBox              = $script:SettingsWindow.FindName("TempInput")
         TopPBox            = $script:SettingsWindow.FindName("TopPInput")
         TopKBox            = $script:SettingsWindow.FindName("TopKInput")
         RepPenBox          = $script:SettingsWindow.FindName("RepPenInput")
@@ -1997,6 +2347,8 @@ function Show-SettingsWindow {
     $ui.OllamaPathBox.Text = $script:OllamaPath
     $ui.LlamaCppPathBox.Text = $script:LlamaCppPath
     $ui.LlamaCppModelBox.Text = $script:LlamaCppModelPath
+    $ui.LlamaCppModelsDirBox.Text = $script:LlamaCppModelsDir
+    $ui.LlamaCppSubfoldersCheck.IsChecked = $script:LlamaCppScanSubfolders
     $ui.LlamaCppArgsBox.Text = $script:LlamaCppArgs
     $ui.PromptBox.Text = $script:SystemPrompt
     $ui.KeepContextCheck.IsChecked = $script:ClearKeepsContext
@@ -2059,10 +2411,49 @@ function Show-SettingsWindow {
         foreach ($m in $script:AvailableModels) { [void]$u.ModelCombo.Items.Add($m) }
         if ($script:AvailableModels.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($script:ModelName)) { $u.ModelCombo.Text = $script:ModelName }
     })
+    $samplingProfiles = @{
+        "Balanced" = @{ Temp = "0.7"; TopP = "0.9";  TopK = "40";  Rep = "1.1"; Desc = "Balanced: Natural, reliable responses for everyday chat (Temp 0.7, Top-P 0.9, Top-K 40)." }
+        "Precise"  = @{ Temp = "0.2"; TopP = "0.8";  TopK = "20";  Rep = "1.1"; Desc = "Precise / Scholar: Factual, focused, and deterministic answers for coding & research (Temp 0.2, Top-P 0.8, Top-K 20)." }
+        "Creative" = @{ Temp = "1.0"; TopP = "0.95"; TopK = "60";  Rep = "1.05"; Desc = "Creative / Writer: Imaginative, expressive, and varied wording for storytelling (Temp 1.0, Top-P 0.95, Top-K 60)." }
+        "Pedantic" = @{ Temp = "0.1"; TopP = "0.7";  TopK = "10";  Rep = "1.2"; Desc = "Pedantic / Analyst: Strict, thorough, and detail-oriented reasoning with low randomness (Temp 0.1, Top-P 0.7, Top-K 10, RepPen 1.2)." }
+        "Fast"     = @{ Temp = "0.5"; TopP = "0.85"; TopK = "25";  Rep = "1.1"; Desc = "Fast / Casual: Quick, concise, and direct replies with tighter token sampling (Temp 0.5, Top-P 0.85, Top-K 25)." }
+        "Wild"     = @{ Temp = "1.4"; TopP = "0.98"; TopK = "100"; Rep = "1.0"; Desc = "Wild / Unfiltered: High randomness and unexpected ideas (Temp 1.4, Top-P 0.98, Top-K 100)." }
+        "Custom"   = @{ Desc = "Custom: Manually configure Temperature, Top-P, Top-K, Repeat Penalty, and Seed." }
+    }
+    $matchedProfile = "Custom"
+    foreach ($k in @("Balanced","Precise","Creative","Pedantic","Fast","Wild")) {
+        $p = $samplingProfiles[$k]
+        if ($script:Temperature -eq $p.Temp -and $script:TopP -eq $p.TopP -and $script:TopK -eq $p.TopK -and $script:RepeatPenalty -eq $p.Rep) {
+            $matchedProfile = $k; break
+        }
+    }
+    Select-ComboTag $ui.SamplingProfileCombo $matchedProfile
+    $applySamplingProfileUI = {
+        param($u, $tag, $fillValues)
+        $isCustom = ($tag -eq "Custom")
+        foreach ($tb in @($u.TempBox, $u.TopPBox, $u.TopKBox, $u.RepPenBox, $u.SeedBox)) { $tb.IsEnabled = $isCustom }
+        if ($samplingProfiles.ContainsKey($tag)) {
+            $p = $samplingProfiles[$tag]
+            $u.SamplingProfileDesc.Text = $p.Desc
+            if ($fillValues -and -not $isCustom) {
+                $u.TempBox.Text = $p.Temp; $u.TopPBox.Text = $p.TopP; $u.TopKBox.Text = $p.TopK; $u.RepPenBox.Text = $p.Rep
+            }
+        }
+    }
+    & $applySamplingProfileUI $ui $matchedProfile $false
+    $ui.SamplingProfileCombo.Tag = $ui
+    $ui.SamplingProfileCombo.Add_SelectionChanged({
+        param($s, $e)
+        $u = $s.Tag; if (-not $u -or -not $s.SelectedItem) { return }
+        & $applySamplingProfileUI $u $s.SelectedItem.Tag $true
+    })
+
     $ui.ResetSamplingBtn.Add_Click({
         param($s, $e)
         $u = $s.Tag; if (-not $u) { return }
-        $u.TempBox.Text = "0.7"; $u.TopPBox.Text = "0.9"; $u.TopKBox.Text = "40"; $u.RepPenBox.Text = "1.1"; $u.SeedBox.Text = "-1"
+        Select-ComboTag $u.SamplingProfileCombo "Balanced"
+        & $applySamplingProfileUI $u "Balanced" $true
+        $u.SeedBox.Text = "-1"
     })
     $ui.ResetSettingsBtn.Add_Click({ Reset-AllSettings })
 
@@ -2072,6 +2463,7 @@ function Show-SettingsWindow {
         $isLlama = ($u.ServerTypeCombo.SelectedItem -and $u.ServerTypeCombo.SelectedItem.Tag -eq "LlamaCpp")
         $u.OllamaPathPanel.Visibility   = if ($isLlama) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
         $u.LlamaCppPathPanel.Visibility = if ($isLlama) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $u.PullModelBtn.Visibility      = if ($isLlama) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
     }
     & $syncServerPanels $ui
     $ui.ServerTypeCombo.Tag = $ui
@@ -2112,6 +2504,32 @@ function Show-SettingsWindow {
         }
     })
 
+    $ui.BrowseLlamaCppDirBtn.Tag = $ui
+    $ui.BrowseLlamaCppDirBtn.Add_Click({
+        param($s, $e)
+        $u = $s.Tag
+        Add-Type -AssemblyName System.Windows.Forms
+        $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
+        $fbd.Description = "Select folder containing GGUF models (subfolders supported)"
+        if (-not [string]::IsNullOrWhiteSpace($u.LlamaCppModelsDirBox.Text) -and (Test-Path $u.LlamaCppModelsDirBox.Text)) {
+            $fbd.SelectedPath = $u.LlamaCppModelsDirBox.Text
+        }
+        if ($fbd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $u.LlamaCppModelsDirBox.Text = $fbd.SelectedPath
+            $script:LlamaCppModelsDir = $fbd.SelectedPath
+            $script:LlamaCppScanSubfolders = [bool]$u.LlamaCppSubfoldersCheck.IsChecked
+            $prevType = $script:ServerType
+            $script:ServerType = "LlamaCpp"
+            Refresh-ModelsList | Out-Null
+            $script:ServerType = $prevType
+            $u.ModelCombo.Items.Clear()
+            foreach ($m in $script:AvailableModels) { [void]$u.ModelCombo.Items.Add($m) }
+            if ($u.ModelCombo.Items.Count -gt 0 -and [string]::IsNullOrWhiteSpace($u.ModelCombo.Text)) {
+                $u.ModelCombo.Text = $u.ModelCombo.Items[0]
+            }
+        }
+    })
+
     $ui.SaveBtn.Add_Click({
         param($s, $e)
         $u = $s.Tag; if (-not $u) { return }
@@ -2119,9 +2537,15 @@ function Show-SettingsWindow {
         $newOllamaPath = $u.OllamaPathBox.Text.Trim()
         $newLlamaPath  = $u.LlamaCppPathBox.Text.Trim()
         $newLlamaModel = $u.LlamaCppModelBox.Text.Trim()
+        $newLlamaDir   = $u.LlamaCppModelsDirBox.Text.Trim()
         $newLlamaArgs  = $u.LlamaCppArgsBox.Text.Trim()
         $newHost       = $u.HostBox.Text.Trim()
         $newPort       = $u.PortBox.Text.Trim()
+        $selectedModel = $u.ModelCombo.Text.Trim()
+        if ($newServerType -eq "LlamaCpp" -and $script:GgufModelMap.ContainsKey($selectedModel)) {
+            $newLlamaModel = $script:GgufModelMap[$selectedModel]
+            $u.LlamaCppModelBox.Text = $newLlamaModel
+        }
 
         $serverConfigChanged = (
             ($newServerType -ne $script:ServerType) -or
@@ -2137,6 +2561,8 @@ function Show-SettingsWindow {
         $script:OllamaPath = $newOllamaPath
         $script:LlamaCppPath = $newLlamaPath
         $script:LlamaCppModelPath = $newLlamaModel
+        $script:LlamaCppModelsDir = $newLlamaDir
+        $script:LlamaCppScanSubfolders = [bool]$u.LlamaCppSubfoldersCheck.IsChecked
         $script:LlamaCppArgs = $newLlamaArgs
         $script:OllamaHost = $newHost
         $script:OllamaPort = $newPort
@@ -2164,7 +2590,30 @@ function Show-SettingsWindow {
         Apply-Typography
         $script:HeaderModelLabel.Text = $script:ModelName
         Update-InputHint
-        Update-OllamaStatus | Out-Null
+        if ($script:HeaderModelCombo) {
+    $script:HeaderModelCombo.Add_SelectionChanged({
+        param($s, $e)
+        if ($script:IsSyncingHeaderModel) { return }
+        $sel = $s.SelectedItem
+        if ([string]::IsNullOrWhiteSpace($sel)) { return }
+        if ($sel -eq $script:ModelName) { return }
+        $script:ModelName = "$sel"
+        if ($script:HeaderModelLabel) { $script:HeaderModelLabel.Text = $script:ModelName }
+        if ($script:ServerType -eq "LlamaCpp" -and $script:GgufModelMap.ContainsKey($script:ModelName)) {
+            $script:LlamaCppModelPath = $script:GgufModelMap[$script:ModelName]
+            Save-AppSettings
+            if ($script:OllamaProcess -and -not $script:OllamaProcess.HasExited) {
+                Stop-OllamaServer
+                Start-OllamaServer
+            }
+        } else {
+            Save-AppSettings
+        }
+    })
+}
+Sync-HeaderModelCombo
+Update-RecentSessionsMenu
+Update-OllamaStatus | Out-Null
         Save-AppSettings
         if ($serverConfigChanged -and $script:OllamaProcess -and -not $script:OllamaProcess.HasExited) {
             try { Stop-Process -Id $script:OllamaProcess.Id -Force -ErrorAction SilentlyContinue } catch {}
@@ -2220,7 +2669,7 @@ function Send-ChatMessage {
         $script:StopButton.Visibility = "Visible"
         $script:StatusLabel.Text = "Assistant is streaming..."
 
-        $assistantEntry = @{ role = "assistant"; content = "" }
+        $assistantEntry = @{ role = "assistant"; content = ""; model = $script:ModelName }
         $script:ActiveAssistantEntry = $assistantEntry
 
         $typing = $null
@@ -2366,6 +2815,7 @@ function Send-ChatMessage {
             $queue.Enqueue("__DONE__")
         }).AddArgument($script:OllamaChatUrl).AddArgument($payload).AddArgument($script:StreamQueue).AddArgument($script:ServerType)
 
+        $script:ResponseStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         $script:SendAsync = $script:SendPs.BeginInvoke()
         $script:StreamTimer = New-Object System.Windows.Threading.DispatcherTimer
         $script:StreamTimer.Interval = [TimeSpan]::FromMilliseconds(40)
@@ -2376,6 +2826,9 @@ function Send-ChatMessage {
                 return
             }
             try {
+                if ($script:ResponseStopwatch -and $script:ActiveAssistantTimerLabel) {
+                    $script:ActiveAssistantTimerLabel.Text = "Generating... {0:N1}s" -f $script:ResponseStopwatch.Elapsed.TotalSeconds
+                }
                 $chunk = $null; $pendingBuffer = ""; $isDone = $false
                 while ($script:StreamQueue -and $script:StreamQueue.TryDequeue([ref]$chunk)) {
                     if ($chunk -like "__STATS__:*") {
@@ -2407,6 +2860,13 @@ function Send-ChatMessage {
                 }
                 if ($isDone) {
                     try { $script:StreamTimer.Stop() } catch {}
+                    if ($script:ResponseStopwatch) {
+                        $script:ResponseStopwatch.Stop()
+                        $elapsedStr = "{0:N2}s" -f $script:ResponseStopwatch.Elapsed.TotalSeconds
+                        if ($script:ActiveAssistantEntry) { $script:ActiveAssistantEntry.elapsed = $elapsedStr }
+                        if ($script:ActiveAssistantTimerLabel) { $script:ActiveAssistantTimerLabel.Text = "Response time: $elapsedStr" }
+                    }
+                    $script:SessionDirty = $true
                     try { if ($script:SendPs) { $script:SendPs.EndInvoke($script:SendAsync) } } catch {}
                     try { if ($script:SendPs) { $script:SendPs.Dispose() } } catch {}
                     $script:SendPs = $null
@@ -2514,11 +2974,11 @@ function Show-Diagnostics {
     [xml]$dxaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Ollama Diagnostics" Height="480" Width="780"
+        Title="Server Diagnostics" Height="480" Width="780"
         WindowStartupLocation="CenterOwner" Background="#FAFAFA" FlowDirection="LeftToRight" FontFamily="Segoe UI">
     <Grid Margin="12">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <TextBlock Grid.Row="0" Text="Ollama Diagnostic Check" FontWeight="Bold" FontSize="14" Margin="0,0,0,8"/>
+        <TextBlock Grid.Row="0" Text="Server Diagnostic Check" FontWeight="Bold" FontSize="14" Margin="0,0,0,8"/>
         <Border x:Name="DiagBorder" Grid.Row="1" BorderBrush="#E5E7EB" BorderThickness="1" Background="White" CornerRadius="8">
             <TextBox x:Name="LogBox" IsReadOnly="True" FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap" Padding="10" BorderThickness="0" Background="Transparent"/>
         </Border>
@@ -2537,6 +2997,8 @@ function Show-Diagnostics {
     $dclose.Add_Click({ $script:DiagWindow.Close() })
     $script:DiagWindow.Add_Loaded({
         $script:DiagLogBox.AppendText("Diagnostic started at $(Get-Date -Format 'HH:mm:ss')`r`n")
+        $script:DiagLogBox.AppendText("Server: $(Get-ActiveServerLabel)`r`n")
+        $script:DiagLogBox.AppendText("Active Model: $($script:ModelName)`r`n")
         $script:DiagLogBox.AppendText("Target: $($script:OllamaHost):$($script:OllamaPort)`r`n`r`n")
         $script:DiagState = "start"
         $script:DiagTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -2565,7 +3027,11 @@ function Show-Diagnostics {
                         $script:DiagPs = $null
                         if ($r.ok) {
                             $script:DiagLogBox.AppendText("[Step 2] HTTP OK.`r`n")
-                            $names = @($r.data.models | ForEach-Object { $_.name })
+                            if ($script:ServerType -eq "LlamaCpp") {
+                                $names = @($r.data.data | ForEach-Object { $_.id })
+                            } else {
+                                $names = @($r.data.models | ForEach-Object { $_.name })
+                            }
                             $script:DiagLogBox.AppendText("  Models: $($names -join ', ')`r`n")
                             $script:DiagTimer.Stop()
                         } else {
@@ -2593,7 +3059,40 @@ $script:SaveChatButton.Add_Click({ Save-ChatConversation; $script:FilePopup.IsOp
 $script:ExportButton.Add_Click({ Export-Chat; $script:FilePopup.IsOpen = $false })
 $script:SaveLogButton.Add_Click({ Save-SessionLog; $script:FilePopup.IsOpen = $false })
 $script:ExitButton.Add_Click({ $script:Window.Close() })
+$script:Window.Add_Closing({
+    param($s, $e)
+    if ($script:SessionDirty -and $script:VisibleMessages.Count -gt 0) {
+        $saveRes = [System.Windows.MessageBox]::Show(
+            "Do you want to save the current conversation before exiting?",
+            "Unsaved Conversation",
+            [System.Windows.MessageBoxButton]::YesNoCancel,
+            [System.Windows.MessageBoxImage]::Question
+        )
+        if ($saveRes -eq [System.Windows.MessageBoxResult]::Yes) {
+            Save-ChatConversation
+            if ($script:SessionDirty) { $e.Cancel = $true; return }
+        } elseif ($saveRes -eq [System.Windows.MessageBoxResult]::Cancel) {
+            $e.Cancel = $true; return
+        }
+    }
+    $isRunning = (Test-OllamaPort) -or ($script:OllamaProcess -and -not $script:OllamaProcess.HasExited)
+    if ($isRunning) {
+        $srvName = Get-ActiveServerLabel
+        $res = [System.Windows.MessageBox]::Show(
+            "$srvName server is currently running.`nClick OK to stop the server and exit, or Cancel to continue working.",
+            "Server Running",
+            [System.Windows.MessageBoxButton]::OKCancel,
+            [System.Windows.MessageBoxImage]::Warning
+        )
+        if ($res -eq [System.Windows.MessageBoxResult]::OK) {
+            Stop-OllamaServer
+        } else {
+            $e.Cancel = $true
+        }
+    }
+})
 $script:StartOllamaBtn.Add_Click({ Start-OllamaServer; $script:OllamaPopup.IsOpen = $false })
+$script:StopServerBtn.Add_Click({ Stop-OllamaServer; $script:OllamaPopup.IsOpen = $false })
 $script:RefreshButton.Add_Click({ Show-Diagnostics; $script:OllamaPopup.IsOpen = $false })
 $script:ModelsMenuButton.Add_Click({ Show-ManageModelsDialog; $script:OllamaPopup.IsOpen = $false })
 $script:SettingsButton.Add_Click({ Show-SettingsWindow; $script:SettingsPopup.IsOpen = $false })
@@ -2607,11 +3106,71 @@ $script:SaveAllButton.Add_Click({ Save-AllCode })
 $script:MenuFileBtn.Add_Click({ $script:FilePopup.IsOpen = $true })
 $script:MenuOllamaBtn.Add_Click({ $script:OllamaPopup.IsOpen = $true })
 $script:MenuSettingsBtn.Add_Click({ $script:SettingsPopup.IsOpen = $true })
+function Show-HelpGuideDialog {
+    $msg = @"
+SnwLLAMA Luncher - Quick Guide
+
+1. Select Server:
+   Open Settings -> Server & Model to choose Ollama or llama.cpp, set paths (or a GGUF models folder), and click Save & Apply.
+
+2. Start / Stop Server:
+   Use Server -> Start Server / Stop Server.
+
+3. Quick Model Switch:
+   Use the model dropdown below the chat input box to switch models anytime.
+
+4. Shortcuts:
+   - Enter / Ctrl+Enter: Send message (configurable in Settings -> Chat & Behavior)
+   - Shift+Enter: New line
+   - Drag & Drop: Drop text/code/image files into the input box
+"@
+    [System.Windows.MessageBox]::Show($msg, "Quick Guide & Shortcuts", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
+}
+
+function Show-AboutDialog {
+    [xml]$axaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="About SnwLLAMA Luncher" Height="470" Width="540"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" Background="#FAFAFA" FontFamily="Segoe UI">
+    <Grid Margin="20">
+        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Margin="0,0,0,4"><Run Text="SnwLLAMA" FontSize="22" FontWeight="Bold"/><Run Text=" Luncher" FontSize="14" FontWeight="Normal"/></TextBlock>
+                <TextBlock Text="Version $($script:AppVersion)  |  Developed: 2026  |  MIT License" FontSize="12" Foreground="#6B7280" Margin="0,0,0,12"/>
+                <TextBlock Text="Purpose:" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,2"/>
+                <TextBlock Text="A lightweight desktop launcher and chat client for local AI servers (Ollama and llama.cpp), supporting multi-model switching, recursive GGUF folder scanning, and customizable sampling profiles." TextWrapping="Wrap" FontSize="12.5" Margin="0,0,0,12"/>
+                <TextBlock Text="Developer:" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,2"/>
+                <TextBlock Text="Ameen A. Q. Almekhlafi (AKA AmeenSnw)" FontSize="12.5" Margin="0,0,0,4"/>
+                <TextBox IsReadOnly="True" BorderThickness="0" Background="Transparent" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12"
+                         Text="Email: ameensnw@gmail.com;GitHub: https://github.com/AmeenSnw: @AmeenSnw (Facebook / LinkedIn)"/>
+                <TextBlock Text="Disclaimer &amp; Acknowledgments:" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,2"/>
+                <TextBlock Text="This project is released under the MIT License. Ollama and llama.cpp are independent projects and remain the property of their respective owners and maintainers. This launcher only provides a local interface to run and communicate with them." TextWrapping="Wrap" FontSize="11.5" Foreground="#6B7280"/>
+            </StackPanel>
+        </ScrollViewer>
+        <Button Grid.Row="1" x:Name="AboutCloseBtn" Content="Close" Width="100" Height="30" HorizontalAlignment="Right" Margin="0,12,0,0" Cursor="Hand"/>
+    </Grid>
+</Window>
+"@
+    $ar = New-Object System.Xml.XmlNodeReader $axaml
+    $awin = [Windows.Markup.XamlReader]::Load($ar)
+    $awin.Owner = $script:Window
+    Apply-DialogTheme -Win $awin
+    $cbtn = $awin.FindName("AboutCloseBtn")
+    $cbtn.Background = Get-Brush2 "BtnBg"; $cbtn.Foreground = Get-Brush2 "BtnText"
+    $cbtn.Add_Click({ $awin.Close() })
+    Invoke-SafeShowDialog -WindowObject $awin
+}
+
 $script:MenuClearBtn.Add_Click({ Clear-ChatAction })
+$script:MenuHelpBtn.Add_Click({ $script:HelpPopup.IsOpen = $true })
+$script:HelpGuideButton.Add_Click({ $script:HelpPopup.IsOpen = $false; Show-HelpGuideDialog })
+$script:AboutButton.Add_Click({ $script:HelpPopup.IsOpen = $false; Show-AboutDialog })
 $script:HeaderThemeBtn.Add_Click({ Toggle-Theme })
 $script:HeaderDirBtn.Add_Click({ Set-Direction (-not $script:IsRtl); Save-AppSettings })
 
-foreach ($hb in @($script:MenuFileBtn, $script:MenuOllamaBtn, $script:MenuSettingsBtn, $script:MenuClearBtn)) {
+foreach ($hb in @($script:MenuFileBtn, $script:MenuOllamaBtn, $script:MenuSettingsBtn, $script:MenuClearBtn, $script:MenuHelpBtn)) {
     $hb.Add_MouseEnter({ param($s, $e) $s.Background = Get-Brush2 "HoverBg"; $s.Foreground = Get-Brush2 "HoverText" })
     $hb.Add_MouseLeave({ param($s, $e) $s.Background = [System.Windows.Media.Brushes]::Transparent; $s.Foreground = Get-Brush2 "TextMuted" })
 }
@@ -2639,7 +3198,7 @@ $script:ChatContainerBorder.Add_Drop($dropHandler)
 $script:InputBox.Add_PreviewDragOver($dragOverHandler)
 $script:InputBox.Add_Drop($dropHandler)
 
-$script:InputBox.Add_KeyDown({
+$script:InputBox.Add_PreviewKeyDown({
     param($s, $e)
     if ($e.Key -eq [System.Windows.Input.Key]::Enter) {
         $ctrl = ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) -ne 0
@@ -2681,7 +3240,30 @@ $script:Window.Dispatcher.Add_UnhandledException({
 
 $script:Window.Add_Loaded({
     try {
-        Update-OllamaStatus | Out-Null
+        if ($script:HeaderModelCombo) {
+    $script:HeaderModelCombo.Add_SelectionChanged({
+        param($s, $e)
+        if ($script:IsSyncingHeaderModel) { return }
+        $sel = $s.SelectedItem
+        if ([string]::IsNullOrWhiteSpace($sel)) { return }
+        if ($sel -eq $script:ModelName) { return }
+        $script:ModelName = "$sel"
+        if ($script:HeaderModelLabel) { $script:HeaderModelLabel.Text = $script:ModelName }
+        if ($script:ServerType -eq "LlamaCpp" -and $script:GgufModelMap.ContainsKey($script:ModelName)) {
+            $script:LlamaCppModelPath = $script:GgufModelMap[$script:ModelName]
+            Save-AppSettings
+            if ($script:OllamaProcess -and -not $script:OllamaProcess.HasExited) {
+                Stop-OllamaServer
+                Start-OllamaServer
+            }
+        } else {
+            Save-AppSettings
+        }
+    })
+}
+Sync-HeaderModelCombo
+Update-RecentSessionsMenu
+Update-OllamaStatus | Out-Null
         $script:InputBox.Focus() | Out-Null
         $null = Refresh-ModelsList
     } catch { Write-SessionLog "Startup error: $($_.Exception.Message)" "ERROR" }
